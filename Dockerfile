@@ -1,4 +1,5 @@
-FROM node:22-bookworm
+# ---- Build stage ----
+FROM node:22-bookworm AS builder
 
 # Install Bun (required for build scripts)
 RUN curl -fsSL https://bun.sh/install | bash
@@ -29,20 +30,31 @@ RUN pnpm build
 ENV OPENCLAW_PREFER_PNPM=1
 RUN pnpm ui:build
 
+# Prune dev dependencies; remove Bun and pnpm store
+RUN pnpm prune --prod --no-optional && \
+    rm -rf /root/.local/share/pnpm/store /root/.bun
+
+# ---- Runtime stage ----
+FROM node:22-bookworm-slim
+
+RUN corepack enable
+
+WORKDIR /app
+
+# Copy only production artifacts from builder
+COPY --from=builder /app/package.json /app/pnpm-lock.yaml /app/pnpm-workspace.yaml /app/.npmrc ./
+COPY --from=builder /app/ui/package.json ./ui/package.json
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/ui/node_modules ./ui/node_modules
+COPY --from=builder /app/dist ./dist
+COPY --from=builder /app/openclaw.mjs ./openclaw.mjs
+
 ENV NODE_ENV=production
 
-# Allow non-root user to write temp files during runtime/tests.
+# Allow non-root user to write temp files during runtime
 RUN chown -R node:node /app
 
 # Security hardening: Run as non-root user
-# The node:22-bookworm image includes a 'node' user (uid 1000)
-# This reduces the attack surface by preventing container escape via root privileges
 USER node
 
-# Start gateway server with default config.
-# Binds to loopback (127.0.0.1) by default for security.
-#
-# For container platforms requiring external health checks:
-#   1. Set OPENCLAW_GATEWAY_TOKEN or OPENCLAW_GATEWAY_PASSWORD env var
-#   2. Override CMD: ["node","openclaw.mjs","gateway","--allow-unconfigured","--bind","lan"]
 CMD ["node", "openclaw.mjs", "gateway", "--allow-unconfigured"]
